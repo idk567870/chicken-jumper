@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KFC Run: Fried Chicken Platformer</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+    <style>
+        /* Custom 8-bit styling */
+        body {
+            background-color: #1a1a2e; /* Dark theme */
+            color: #e5e5e5;
+            font-family: 'Press Start 2P', cursive;
+            image-rendering: pixelated; /* Essential for 8-bit look */
+        }
+        #game-container {
+            width: 100%;
+            max-width: 800px;
+            margin: 20px auto;
+            border: 8px solid #ffc83d; /* Golden frame */
+            box-shadow: 0 0 0 4px #e53935; /* Red outline */
+            background-color: #333;
+            border-radius: 4px;
+        }
+        canvas {
+            display: block;
+            background: linear-gradient(180deg, #4b3e72 0%, #1a1a2e 100%); /* Deep space/void background */
+        }
+        .ui-panel {
+            background-color: #2c2c44;
+            padding: 10px;
+            border-top: 4px solid #ffc83d;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            font-size: 10px;
+            text-shadow: 2px 2px 0 #000;
+        }
+        .message-box {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            background: rgba(0, 0, 0, 0.9);
+            border: 4px solid #e53935;
+            padding: 20px 40px;
+            text-align: center;
+            z-index: 100;
+            border-radius: 4px;
+            box-shadow: 0 0 10px rgba(255, 255, 255, 0.5);
+        }
+        .message-box button {
+            background-color: #ffc83d;
+            color: #1a1a2e;
+            padding: 8px 16px;
+            border: 2px solid #e53935;
+            margin-top: 15px;
+            cursor: pointer;
+            font-size: 10px;
+            transition: transform 0.1s;
+        }
+        .message-box button:active {
+            transform: scale(0.95);
+        }
+    </style>
+</head>
+<body class="p-4">
+
+    <div id="game-container">
+        <div class="ui-panel">
+            <!-- Only the score display remains in the UI panel -->
+            <div id="score-display">SCORE: 0</div>
+        </div>
+        <canvas id="gameCanvas" width="800" height="400"></canvas>
+    </div>
+
+    <div class="mt-4 text-center text-xs text-gray-400">
+        <p>Controls:</p>
+        <p><strong>W</strong>: Jump / Double Jump</p>
+        <p><strong>A/D</strong>: Move Left/Right</p>
+    </div>
+
+    <div id="message-container"></div>
+
+<script>
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const scoreDisplay = document.getElementById('score-display');
+    const messageContainer = document.getElementById('message-container');
+
+    // --- GAME CONSTANTS ---
+    const GAME_WIDTH = canvas.width;
+    const GAME_HEIGHT = canvas.height;
+    const GRAVITY = 0.5;
+    const PLAYER_JUMP_FORCE = -10;
+    const PLAYER_MOVE_SPEED = 5;
+    const PLATFORM_HEIGHT = 20;
+    const PLATFORM_WIDTH = 100;
+    const HOT_OIL_LEVEL = GAME_HEIGHT - 20; // Death zone
+    const FLIGHT_COOLDOWN_TIME = 10000; // 10 seconds
+    const PLATFORMS_TO_GENERATE = 10;
+    const GENERATION_THRESHOLD = GAME_WIDTH * 0.7; // Generate new platforms when player reaches 70% of the screen width
+
+    // --- GAME STATE ---
+    let player = {
+        x: 50,
+        y: GAME_HEIGHT - 60,
+        width: 32,
+        height: 32,
+        velX: 0,
+        velY: 0,
+        onGround: false,
+        isFlying: false,
+        canToggleFlight: true,
+        flightCooldownTimer: 0,
+        jumpsAvailable: 1, // 1 means the midair jump is available
+        spriteColor: '#ffb95e' // Fried chicken color
+    };
+
+    let platforms = [];
+    let score = 0;
+    let keys = {};
+    let lastTime = 0;
+    let cameraX = 0;
+    let gameRunning = true;
+    let platformLetters = ['K', 'F', 'C'];
+    let landedPlatforms = new Set();
+    let maxPlatformX = 0; // Tracks the end X position of the last platform
+    let platformCounter = 0; // NEW: Global counter for truly unique, non-repeating platform IDs
+    
+    // --- UTILITY FUNCTIONS ---
+
+    // Function to handle showing the game over message (replacing alert())
+    function showMessageBox(title, message, buttonText, callback) {
+        if (document.getElementById('gameOverBox')) return;
+
+        const box = document.createElement('div');
+        box.className = 'message-box';
+        box.id = 'gameOverBox';
+        box.innerHTML = `
+            <h2 style="font-size: 16px; margin-bottom: 10px;">${title}</h2>
+            <p style="margin-bottom: 20px;">${message}</p>
+            <button>${buttonText}</button>
+        `;
+        box.querySelector('button').onclick = () => {
+            box.remove();
+            if (callback) callback();
+        };
+        messageContainer.appendChild(box);
+    }
+
+    // A simple 8-bit renderer for the fried chicken (drumstick)
+    function drawPlayer() {
+        ctx.fillStyle = player.spriteColor;
+        ctx.fillRect(player.x - cameraX, player.y, player.width, player.height);
+
+        // Draw a simple white 'bone' (stylized for 8-bit)
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(player.x - cameraX + player.width / 4, player.y - 4, player.width / 2, 8);
+    }
+
+    // A simple 8-bit renderer for platforms with letters
+    function drawPlatform(platform) {
+        // Platform block
+        ctx.fillStyle = platform.color;
+        ctx.fillRect(platform.x - cameraX, platform.y, platform.width, platform.height);
+        
+        // Platform border
+        ctx.strokeStyle = '#000';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(platform.x - cameraX, platform.y, platform.width, platform.height);
+
+        // Letter rendering (8-bit font)
+        ctx.fillStyle = '#1a1a2e';
+        ctx.font = '16px "Press Start 2P"';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(
+            platform.letter,
+            platform.x - cameraX + platform.width / 2,
+            platform.y + platform.height / 2
+        );
+
+        // Mark if landed on
+        if (landedPlatforms.has(platform.id)) {
+            ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+            ctx.fillRect(platform.x - cameraX, platform.y, platform.width, platform.height);
+        }
+    }
+    
+    // --- GAME LOGIC ---
+
+    // Function to generate a batch of new platforms starting from a given X position
+    function generatePlatformBatch(startX) {
+        let x = startX;
+        let y = GAME_HEIGHT - PLATFORM_HEIGHT;
+        
+        for (let i = 0; i < PLATFORMS_TO_GENERATE; i++) {
+            // Use platformCounter as a truly unique ID
+            const platformId = platformCounter++; 
+            const letter = platformLetters[platformId % platformLetters.length];
+            
+            // Randomly determine vertical position and horizontal gap
+            const minGap = 50;
+            const maxGap = 200;
+
+            // Calculate next platform position
+            x += PLATFORM_WIDTH + Math.random() * (maxGap - minGap) + minGap; // Random horizontal gap
+            
+            // Random vertical position based on previous platform's Y, avoiding sudden drops/jumps
+            y += Math.random() * 100 - 50; // Max vertical change of 50 up/down
+
+            // Clamp Y position
+            if (y > GAME_HEIGHT - 80) y = GAME_HEIGHT - 80; // Keep above the oil pit
+            if (y < 50) y = 50; // Keep below the top edge
+            
+            const platform = {
+                id: platformId, // Using unique counter ID
+                x: x,
+                y: y,
+                width: PLATFORM_WIDTH + (Math.random() * 50 - 25), // Vary width slightly
+                height: PLATFORM_HEIGHT,
+                letter: letter,
+                color: '#e53935' // Red platform color
+            };
+            platforms.push(platform);
+        }
+        // Update the maximum extent of the platforms
+        maxPlatformX = platforms[platforms.length - 1].x + platforms[platforms.length - 1].width;
+    }
+
+    function checkCollision(objA, objB) {
+        return objA.x < objB.x + objB.width &&
+               objA.x + objA.width > objB.x &&
+               objA.y < objB.y + objB.height &&
+               objA.y + objA.height > objB.y;
+    }
+
+    function update() {
+        if (!gameRunning) return;
+
+        // 1. Apply Gravity (if not flying)
+        if (!player.isFlying) {
+            player.velY += GRAVITY;
+            player.onGround = false;
+        } else {
+            // Flying controls (KFC BOOST)
+            if (keys['w']) player.velY = -4; // Boost Up
+            else if (keys['s']) player.velY = 4; // Boost Down
+            else player.velY = 0; // Hover
+        }
+
+        // 2. Horizontal Movement
+        player.velX = 0;
+        if (keys['a']) player.velX = -PLAYER_MOVE_SPEED;
+        if (keys['d']) player.velX = PLAYER_MOVE_SPEED;
+
+        // 3. Update Player Position
+        player.x += player.velX;
+        player.y += player.velY;
+
+        // 4. Camera Update (Sidescroller)
+        // Camera is fixed to keep the player slightly left of center
+        cameraX = player.x - GAME_WIDTH / 3; 
+        if (cameraX < 0) cameraX = 0;
+        
+        // 5. Infinite Platform Generation Check
+        // If the max platform boundary is getting close to the camera view, generate more
+        if (maxPlatformX < cameraX + GAME_WIDTH + GENERATION_THRESHOLD) {
+            generatePlatformBatch(maxPlatformX + 100);
+        }
+
+        // 6. Platform Cleanup (Remove platforms far behind the camera)
+        // This is important for performance in an infinite game
+        if (platforms.length > 0 && platforms[0].x + platforms[0].width < cameraX - 100) {
+            platforms.shift(); // Remove the oldest platform
+        }
+
+        // 7. Collision Detection
+        for (const platform of platforms) {
+            if (checkCollision(player, platform)) {
+                // If falling onto a platform
+                if (player.velY > 0 && player.y + player.height <= platform.y + player.velY) {
+                    player.y = platform.y - player.height;
+                    player.velY = 0;
+                    player.onGround = true;
+                    // --- Double Jump Mechanic Reset ---
+                    player.jumpsAvailable = 1;
+
+                    // Score logic: Check if platform is new using the unique ID
+                    if (!landedPlatforms.has(platform.id)) {
+                        landedPlatforms.add(platform.id);
+                        score++; // Score up by one
+                        scoreDisplay.textContent = 'SCORE: ' + score;
+                    }
+                }
+                
+                // If flying or moving into a platform horizontally, stop movement
+                if (player.isFlying) {
+                    if (player.velX > 0 && player.x + player.width > platform.x && player.x < platform.x) {
+                        player.x = platform.x - player.width;
+                    } else if (player.velX < 0 && player.x < platform.x + platform.width && player.x + player.width > platform.x + platform.width) {
+                        player.x = platform.x + platform.width;
+                    }
+                }
+            }
+        }
+
+        // 8. Death Condition (Falling into Hot Oil Pit)
+        if (player.y > HOT_OIL_LEVEL && !player.isFlying) {
+            gameRunning = false;
+            showMessageBox(
+                "GAME OVER",
+                `The fried chicken fell into the hot oil! Final Score: ${score}`,
+                "Play Again",
+                resetGame
+            );
+            return;
+        }
+
+        // 9. Prevent player from flying off the top of the screen
+        if (player.y < 0) {
+            player.y = 0;
+            player.velY = 0;
+        }
+
+        // 10. KFC Boost Cooldown Update (UI removed, logic kept)
+        if (!player.canToggleFlight) {
+            const timeElapsed = performance.now() - player.flightCooldownTimer;
+            const remaining = Math.max(0, FLIGHT_COOLDOWN_TIME - timeElapsed);
+            
+            if (remaining <= 0) {
+                player.canToggleFlight = true;
+            }
+        }
+    }
+
+    function draw() {
+        // Clear canvas
+        ctx.clearRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+        // Draw Hot Oil Pit (Death Zone)
+        ctx.fillStyle = '#8b0000'; // Deep Red/Brown for hot oil/gravy
+        ctx.fillRect(0, HOT_OIL_LEVEL, GAME_WIDTH, GAME_HEIGHT - HOT_OIL_LEVEL);
+        
+        // Draw Platforms
+        platforms.forEach(drawPlatform);
+        
+        // Draw Player
+        drawPlayer();
+        
+        // Draw game border for visibility
+        ctx.strokeStyle = '#ffc83d';
+        ctx.lineWidth = 4;
+        ctx.strokeRect(2, 2, GAME_WIDTH - 4, GAME_HEIGHT - 4);
+    }
+
+    // --- GAME LOOP ---
+    function gameLoop(timestamp) {
+        if (!gameRunning) return;
+
+        const deltaTime = timestamp - lastTime;
+        lastTime = timestamp;
+
+        if (deltaTime > 16) { // Cap for smooth frame rate (approx 60fps)
+            update();
+            draw();
+        }
+        
+        requestAnimationFrame(gameLoop);
+    }
+
+    function resetGame() {
+        // Reset player state
+        player.x = 50;
+        player.y = GAME_HEIGHT - 60; // Safe spawn above the initial platform
+        player.velX = 0;
+        player.velY = 0;
+        player.onGround = false;
+        player.isFlying = false;
+        player.canToggleFlight = true;
+        player.flightCooldownTimer = 0;
+        player.jumpsAvailable = 1; // Ensure the double jump is ready at start
+        cameraX = 0;
+        score = 0;
+        landedPlatforms.clear();
+        platformCounter = 0; // Reset the global counter for a new game!
+
+        // Reset UI
+        scoreDisplay.textContent = 'SCORE: 0';
+
+        // Initialize platforms (Starting platform + a few batches)
+        platforms = [];
+        maxPlatformX = 0;
+        
+        // Create initial ground platform (now uses the global counter)
+        platforms.push({
+            id: platformCounter++, // Unique ID for the starting platform
+            x: 0,
+            y: GAME_HEIGHT - PLATFORM_HEIGHT,
+            width: 200,
+            height: PLATFORM_HEIGHT,
+            letter: 'K',
+            color: '#e53935'
+        });
+        maxPlatformX = 200;
+
+        // Generate the first batch of floating platforms
+        generatePlatformBatch(platforms[0].x + platforms[0].width + 50);
+
+
+        gameRunning = true;
+        lastTime = performance.now();
+        requestAnimationFrame(gameLoop);
+    }
+
+    // --- EVENT LISTENERS ---
+    window.addEventListener('keydown', (e) => {
+        keys[e.key.toLowerCase()] = true;
+        
+        const key = e.key.toLowerCase();
+
+        // Handle Jump (Normal and Double Jump)
+        if (key === 'w' && !player.isFlying) {
+            if (player.onGround) {
+                // 1. First Jump (from the ground/platform)
+                player.velY = PLAYER_JUMP_FORCE;
+                player.onGround = false;
+            } else if (player.jumpsAvailable > 0) {
+                // 2. Double Jump (midair jump)
+                player.velY = PLAYER_JUMP_FORCE; // Apply jump force
+                player.jumpsAvailable--;          // Use up the midair jump
+            }
+        }
+
+        // Toggle KFC BOOST Mode (Cheat)
+        if (e.key === '/' && player.canToggleFlight) {
+            player.isFlying = !player.isFlying;
+            
+            player.velY = 0; // Reset vertical velocity on toggle
+
+            if (!player.isFlying) {
+                // If turning off boost, start cooldown (no visual feedback)
+                player.canToggleFlight = false;
+                player.flightCooldownTimer = performance.now();
+            }
+        }
+    });
+
+    window.addEventListener('keyup', (e) => {
+        keys[e.key.toLowerCase()] = false;
+    });
+
+    // Start the game when the window loads
+    window.onload = function() {
+        resetGame();
+    };
+
+</script>
+</body>
+</html>
